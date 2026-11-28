@@ -1,12 +1,16 @@
 """ChessVision: full real-time system with the modules implemented so far.
  
     1. Security   - show the 4 key pieces in the ROI, one at a time (skip with --no-security)
-    2. Board      - saved corners, or click a1, h1, h8, a8 (redo with --recalibrate)
+    2. Board      - the corners are detected automatically (board/detect.py: grid corners -> lattice
+                    -> 8x8 window; a1 = dark corner on White's side, told by the CNN). No clicks;
+                    if the board is not found the corners can still be clicked (or --corners manual)
     3. Live       - hand tracker (MOG2 + Kalman); every time the hand leaves the board and the
                     scene is still ("settled") the move detector (moves/detector.py) re-reads only
                     the squares that changed in the image, applies the piece-count rules and gets
                     the move. The digital board shows the position; the move squares are highlighted.
-    4. Game       - python-chess keeps the game (turn, en passant, check/mate, SAN, move list) and
+                    The corners are refined on the grid before each reading and while the board is
+                    still, so a small bump of the camera or the board does not break the reading.
+    4. Game      - python-chess keeps the game (turn, en passant, check/mate, SAN, move list) and
                     Stockfish analyses every new position for a fixed time in a background process:
                     when it finishes, the eval bar and the best-move arrow are updated.
                     Castling and promotions are not supported (they are reported as illegal).
@@ -14,7 +18,8 @@
 Usage (from the repository root):
     python main.py
     python main.py --no-security            # straight to the board
-    python main.py --recalibrate            # click the board corners again
+    python main.py --corners manual         # click the board corners (a1, h1, h8, a8) instead
+    python main.py --corners saved          # reuse the corners of the last run (no detection)
     python main.py --scale 0.6              # smaller window
     python main.py --fen initial            # assume the initial position instead of reading it with the CNN
     python main.py --fen "<FEN>"            # start from a given position
@@ -24,10 +29,9 @@ Usage (from the repository root):
     python main.py --arrows white           # best move only when White is to move (both|white|black|none)
  
 Live keys:  C = read the board now | R = re-read the whole position | B = re-learn background |
-            M = foreground mask | A = best-move arrows (both/white/black/none) | ESC/Q = quit
- 
-Live keys:  C = read the board now | R = re-read the whole position | B = re-learn background |
-            M = foreground mask | ESC/Q = quit
+            M = foreground mask | A = best-move arrows (both/white/black/none) |
+            D = detect the board again (moved a lot) | ESC/Q = quit
+Board keys: ENTER = accept | F = flip 180 (a1 <-> h8) | R = detect again | M = click | ESC = quit
 Security keys: R = reset the key | S = skip | ESC = quit
 """
 from __future__ import annotations
@@ -45,7 +49,9 @@ import numpy as np
 # So that Python finds src/chessvision wherever it is run from
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from chessvision import config                                          # noqa: E402
-from chessvision.board.corners import INITIAL_FEN, draw_grid, get_corners  # noqa: E402
+from chessvision.board.corners import INITIAL_FEN, draw_grid, get_corners, save_corners  # noqa: E402
+from chessvision.board.detect import (corners_array, detect_board, match_names,  # noqa: E402
+                                      refine_corners)
 from chessvision.board.geometry import FILES                            # noqa: E402
 from chessvision.camera import Undistorter, open_camera, read_image     # noqa: E402
 from chessvision.game.display import draw_eval_bar, draw_info_panel     # noqa: E402
@@ -207,22 +213,12 @@ def run_security(cap, undistort, scale: float) -> bool:
             decoder.reset()
         if k == ord("s"):
             print("[security] Skipped.")
-            return True                                                
- 
- 
-# --- 1. Security ------------------------------------------------------------------------
-def build_matcher() -> PieceMatcher | None:
-    ...                                                
- 
- 
-def run_security(cap, undistort, scale: float) -> bool:
-    ...                                                
- 
- 
+            return True
+
+
 # --- 3. Live ------------------------------------------------------------------------------
-def run_live(cap, undistort, corners: dict, scale: float, start_fen: str,
+def run_live(cap, undistort, corners: dict, scale: float, start_fen: str, clf: PieceClassifier,
              white_to_move: bool, engine: EngineAnalyzer, arrows: str = "both") -> None:
-    clf = PieceClassifier()
     ok, raw = cap.read()
     if not ok:
         return
@@ -244,7 +240,21 @@ def run_live(cap, undistort, corners: dict, scale: float, start_fen: str,
         """Detector position in the format of draw_digital_board."""
         conf = conf or {}
         return {sq: (c, conf.get(sq, 1.0)) for sq, c in detector.position.items()}
- 
+
+    # Board corners during the game: refined on the grid when the camera or the board moves a little
+    still_frames, last_refine, grid_lost = 0, -config.BOARD_REFINE_EVERY, 0
+    grid_msg, grid_t = "", 0.0
+
+    def move_board(new: dict, transform: np.ndarray, img: np.ndarray, why: str) -> None:
+        """New corners: tracker masks + background, detector masks + reference frame, saved file."""
+        nonlocal corners, grid_msg, grid_t
+        corners = new
+        tracker.set_corners(new, img)
+        detector.set_corners(new, transform)
+        save_corners(new, (img.shape[1], img.shape[0]))
+        grid_msg, grid_t = f"grid {why}", time.monotonic()
+        print(f"[board] corners {why}")
+
     while len(recent) < config.MOVE_AVG_FRAMES:        # a few frames for the initial reading
         ok, raw = cap.read()
         if not ok:
@@ -259,7 +269,7 @@ def run_live(cap, undistort, corners: dict, scale: float, start_fen: str,
     last_msg, msg_color = "", (255, 255, 255)
     print(f"[game] start: {record.board.fen()}")
     print("[live] C = read now, R = re-read position, B = re-learn background, M = mask, "
-          "A = arrows, ESC = quit")
+          "A = arrows, D = detect the board again, ESC = quit")
  
     while True:
         ok, raw = cap.read()
@@ -269,7 +279,8 @@ def run_live(cap, undistort, corners: dict, scale: float, start_fen: str,
         recent.append(frame)
         n += 1
         res = tracker.update(frame)
- 
+        still_frames = still_frames + 1 if res.motion <= config.SETTLE_MAX_MOTION_PX else 0
+
         key = cv2.waitKey(1) & 0xFF
         if key in (27, ord("q")):
             break
@@ -290,6 +301,30 @@ def run_live(cap, undistort, corners: dict, scale: float, start_fen: str,
             print(f"[game] re-read: {record.board.fen()}")
         if res.event:
             last_event = res.event
+        if res.event == "ghost":
+            print(f"[tracker] still blob, board texture unchanged (match {res.ghost_score:.2f}): "
+                  "lighting change, background re-learnt")
+        if key == ord("d"):                            # board moved too much to refine: detect it again
+            det = detect_board(frame)
+            if det is None:
+                grid_msg, grid_t = "board not found (whole board in view, no hands)", time.monotonic()
+            else:
+                new = match_names(det.corners, corners)           # same a1 as before
+                T = cv2.getPerspectiveTransform(np.float32(corners_array(corners)), np.float32(corners_array(new)))
+                move_board(new, T, frame, f"re-detected ({det.n_inner}/49 grid corners)")
+                grid_lost = 0
+        # Refine the corners just before every reading, and from time to time while the board is still
+        # (also when a still "hand" does not go away: the board may have been bumped)
+        due = n - last_refine >= config.BOARD_REFINE_EVERY and (
+            (res.state == "idle" and still_frames >= config.BOARD_REFINE_STILL_FRAMES) or
+            (res.state == "hand" and still_frames >= config.BOARD_REFINE_STUCK_FRAMES))
+        if res.event == "settled" or key == ord("c") or due:
+            last_refine = n
+            ref = refine_corners(frame, corners)
+            grid_lost = 0 if ref is not None else grid_lost + 1
+            if ref is not None and ref.shift >= config.BOARD_REFINE_MIN_SHIFT:
+                move_board(ref.corners, ref.transform, frame,
+                           f"refined: moved {ref.shift:.1f} px ({ref.points} grid corners, rms {ref.rms:.2f} px)")
         if res.event == "settled" or key == ord("c"):
             t0 = time.perf_counter()
             mv = detector.update(list(recent))
@@ -306,15 +341,22 @@ def run_live(cap, undistort, corners: dict, scale: float, start_fen: str,
                     last_msg, msg_color = f"ILLEGAL {mv.move}: {push.reason}", (0, 0, 255)
                 engine.submit(record.board)
                 print(f"[move] {last_msg}   {record.board.fen()}   ({cnn_ms:.0f} ms)")
+                unseen = [sq for sq in mv.missed_squares if sq in changed]
+                if unseen:
+                    print(f"[move]   not seen in the image difference, read by the CNN: {', '.join(unseen)}")
                 for sq, (cnn, rule) in mv.overridden.items():
                     print(f"[move]   rules changed {sq}: CNN {cnn} -> {rule}")
             elif mv.ok:
                 changed = set()
                 last_msg, msg_color = "no change", (200, 200, 200)
+                if mv.missed_squares:
+                    print(f"[move] no change, but the whole-board CNN reading differs on: "
+                          f"{', '.join(mv.missed_squares)} (R = re-read the position)")
             else:
-                changed = set(mv.changed_squares)
+                changed = set(mv.changed_squares) | set(mv.missed_squares)
                 last_msg, msg_color = f"unclear: {mv.reason}", (0, 0, 255)
-                print(f"[move] not committed: {mv.reason}   changed in image: {', '.join(mv.changed_squares)}")
+                print(f"[move] not committed: {mv.reason}   changed in image: {', '.join(mv.changed_squares)}"
+                      + (f"   CNN differs on: {', '.join(mv.missed_squares)}" if mv.missed_squares else ""))
                 for sq, (cnn, rule) in mv.overridden.items():
                     print(f"[move]   rules changed {sq}: CNN {cnn} -> {rule}")
  
@@ -325,9 +367,15 @@ def run_live(cap, undistort, corners: dict, scale: float, start_fen: str,
         put(view, f"FPS {fps.tick():.1f}", (15, 35))
         put(view, f"hand: {res.state}", (15, 70), STATE_COLOR[res.state])
         if res.tip_square and res.state == "hand":
-            put(view, f"over {res.tip_square}", (15, 105), (0, 255, 255))
+            still = f"   (still, texture match {res.ghost_score:.2f})" if res.ghost_score is not None else ""
+            put(view, f"over {res.tip_square}{still}", (15, 105), (0, 255, 255))
         if last_msg:
             put(view, last_msg, (15, 140), msg_color)
+        if grid_lost >= 3:                              # several refinements in a row did not find the grid
+            put(view, "board grid not found where expected: D = detect the board again", (15, h - 50),
+                (0, 0, 255), 0.6, 1)
+        elif grid_msg and time.monotonic() - grid_t < 4.0:
+            put(view, grid_msg, (15, h - 50), (0, 255, 255), 0.6, 1)
         put(view, f"last event: {last_event}   |   move read {cnn_ms:.0f} ms   |   moves: {len(record.history)}",
             (15, h - 20), (255, 255, 255), 0.6, 1)
  
@@ -344,7 +392,9 @@ def run_live(cap, undistort, corners: dict, scale: float, start_fen: str,
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--no-security", action="store_true", help="skip the security step")
-    ap.add_argument("--recalibrate", action="store_true", help="click the board corners again")
+    ap.add_argument("--corners", choices=("auto", "manual", "saved"), default="auto",
+                    help="board corners: auto = detect them (default), manual = click a1, h1, h8, a8, "
+                         "saved = reuse the last ones")
     ap.add_argument("--scale", type=float, default=0.75, help="window scale (default 0.75)")
     ap.add_argument("--camera", type=int, default=config.CAMERA_INDEX)
     ap.add_argument("--fen", default="read",
@@ -365,11 +415,12 @@ def main():
         if not args.no_security and not run_security(cap, undistort, args.scale):
             return
         cv2.destroyAllWindows()
-        corners = get_corners(cap, undistort, recalibrate=args.recalibrate)
+        clf = PieceClassifier()                        # also tells White's side of the detected board
+        corners = get_corners(cap, undistort, mode=args.corners, classifier=clf)
         if corners is None:
             print("No board corners: quitting.")
             return
-        run_live(cap, undistort, corners, args.scale, args.fen, args.turn == "w", engine, args.arrows)
+        run_live(cap, undistort, corners, args.scale, args.fen, clf, args.turn == "w", engine, args.arrows)
     finally:
         engine.close()
         cap.release()

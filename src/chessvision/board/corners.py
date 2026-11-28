@@ -1,19 +1,23 @@
-"""Board corners in the live app: click them once in order, save them, reuse them.
+"""Board corners in the live app: detected automatically at start-up, saved, and helpers.
 
-The camera stand is fixed, so the corners are selected once at start-up and reused.
-The user clicks the 4 outer corners of the playing area in the order a1, h1, h8, a8.
+At start-up the board is detected on the live camera without clicks (board/detect.py) and the
+grid is shown for a moment to check it. If it is not found, the 4 outer corners of the playing
+area can still be clicked in the order a1, h1, h8, a8. During the game main.py refines them when
+the camera or the board moves a little (detect.refine_corners).
 
 Convention (same as board/geometry.py): {"a1", "h1", "h8", "a8"} -> (x, y) in the UNDISTORTED frame.
 """
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import cv2
 import numpy as np
 
 from chessvision import config
+from chessvision.board import detect
 from chessvision.board.geometry import CORNER_ORDER, FILES
 
 INITIAL_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
@@ -168,16 +172,138 @@ def select_corners(cap, undistort, window: str = "Board setup") -> dict | None:
             return {k: (float(x), float(y)) for k, (x, y) in zip(CORNER_ORDER, pts)}
 
 
-def get_corners(cap, undistort, recalibrate: bool = False,
-                path: Path = config.BOARD_CORNERS_FILE) -> dict | None:
-    """Saved corners if they exist (same resolution); otherwise opens the selection window and saves them."""
-    size = undistort.image_size
-    if not recalibrate:
-        corners = load_corners(path, size)
-        if corners is not None:
-            print(f"[board] Corners loaded from {path}")
+# --- Automatic detection on the live camera --------------------------------------------
+def _put(img, text, org, color=(0, 255, 255), scale=0.6):
+    cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 3)
+    cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, 1)
+
+
+def _same_board(ref: np.ndarray, new: np.ndarray) -> np.ndarray | None:
+    """`new` in the same corner order as `ref` (a detection has 2 options), or None if it moved."""
+    for c in (new, np.roll(new, -2, axis=0)):
+        if np.linalg.norm(c - ref, axis=1).max() <= config.BOARD_DETECT_STABLE_PX:
+            return c
+    return None
+
+
+def _confirm(cap, undistort, corners: dict, how: str, sure: bool, window: str):
+    """Shows the detected grid. Returns the corners, "retry", "manual" or None (cancelled).
+
+    Accepted on its own after BOARD_CONFIRM_SECONDS, unless White's side is not sure or a key
+    was pressed: then it waits for ENTER.
+    """
+    deadline = time.monotonic() + config.BOARD_CONFIRM_SECONDS
+    wait = not sure
+    while True:
+        ok, raw = cap.read()
+        if not ok:
+            return None
+        view = draw_grid(undistort(raw), corners)
+        _put(view, f"Board found  |  a1 / White's side: {how}", (10, 28), (0, 255, 0) if sure else (0, 165, 255))
+        hint = "ENTER = accept  |  F = flip 180  |  R = detect again  |  M = click the corners  |  ESC = cancel"
+        if not wait:
+            hint += f"   (accepting in {max(0.0, deadline - time.monotonic()):.1f} s)"
+        _put(view, hint, (10, 56))
+        cv2.imshow(window, view)
+
+        key = cv2.waitKey(1) & 0xFF
+        if key == 27:
+            return None
+        if key in (13, 10):
             return corners
-    corners = select_corners(cap, undistort)
+        if key in (ord("f"), ord("F")):
+            corners, how, sure, wait = detect.flip(corners), "flipped by hand", True, True
+        elif key in (ord("r"), ord("R")):
+            return "retry"
+        elif key in (ord("m"), ord("M")):
+            return "manual"
+        elif not wait and time.monotonic() >= deadline:
+            return corners
+
+
+def auto_select_corners(cap, undistort, classifier=None, prior: dict | None = None,
+                        window: str = "Board setup") -> dict | None:
+    """Detects the board on the live camera (no clicks) and shows the grid for a moment.
+
+    The board is accepted after BOARD_DETECT_STABLE_FRAMES frames in a row with the same corners
+    (a hand passing by or a bad frame breaks the streak); the corners are averaged over them.
+    White's side comes from the CNN (`classifier`, a PieceClassifier) or from `prior` (saved corners).
+    Keys while detecting: M = click the corners instead | ESC = cancel.
+    After BOARD_DETECT_TIMEOUT s without a board it falls back to clicking (select_corners).
+    """
+    cv2.namedWindow(window, cv2.WINDOW_AUTOSIZE)
+    streak: list[np.ndarray] = []
+    t0 = time.monotonic()
+    while True:
+        ok, raw = cap.read()
+        if not ok:
+            print("[board] No frames from the camera.")
+            cv2.destroyWindow(window)
+            return None
+        frame = undistort(raw)
+        det = detect.detect_board(frame)
+        if det is None:
+            streak.clear()
+        else:
+            same = _same_board(streak[-1], det.corners) if streak else det.corners
+            streak = streak + [same] if same is not None else [det.corners]
+
+        view = frame.copy()
+        if det is not None:
+            for x, y in det.points:
+                cv2.circle(view, (int(x), int(y)), 3, (0, 255, 0), -1)
+            cv2.polylines(view, [np.int32(np.round(det.corners))], True, (0, 255, 255), 2)
+            status = f"Board found {len(streak)}/{config.BOARD_DETECT_STABLE_FRAMES}  ({det.n_inner}/49 grid corners)"
+        else:
+            status = "Looking for the board...  (whole board in view, hands out of it)"
+        left = config.BOARD_DETECT_TIMEOUT - (time.monotonic() - t0)
+        _put(view, status, (10, 28))
+        _put(view, f"M = click the corners instead  |  ESC = cancel  |  clicking in {max(0.0, left):.0f} s", (10, 56))
+        cv2.imshow(window, view)
+
+        key = cv2.waitKey(1) & 0xFF
+        if key == 27:
+            cv2.destroyWindow(window)
+            return None
+        if key in (ord("m"), ord("M")) or left <= 0:
+            if left <= 0:
+                print("[board] Board not found automatically: click the corners.")
+            cv2.destroyWindow(window)
+            return select_corners(cap, undistort, window)
+        if len(streak) < config.BOARD_DETECT_STABLE_FRAMES:
+            continue
+
+        corners, how, sure = detect.name_corners(np.mean(streak, axis=0), frame, classifier, prior)
+        print(f"[board] Board detected ({det.n_inner}/49 grid corners, contrast {det.contrast:.0f}). "
+              f"a1 / White's side: {how}")
+        result = _confirm(cap, undistort, corners, how, sure, window)
+        if result == "retry":
+            streak, t0 = [], time.monotonic()
+            continue
+        cv2.destroyWindow(window)
+        if result == "manual":
+            return select_corners(cap, undistort, window)
+        return result
+
+
+def get_corners(cap, undistort, mode: str = "auto", classifier=None,
+                path: Path = config.BOARD_CORNERS_FILE) -> dict | None:
+    """Board corners at start-up, saved to `path` (the scripts and the next run use them).
+
+    mode: "auto"   = detect them on the camera (default; clicking if the board is not found),
+          "manual" = click a1, h1, h8, a8,
+          "saved"  = reuse the saved ones (same resolution); "auto" if there are none.
+    classifier: PieceClassifier to tell White's side in "auto" (otherwise: side of the saved corners).
+    """
+    size = undistort.image_size
+    saved = load_corners(path, size)
+    if mode == "saved" and saved is not None:
+        print(f"[board] Corners loaded from {path}")
+        return saved
+    if mode == "manual":
+        corners = select_corners(cap, undistort)
+    else:
+        corners = auto_select_corners(cap, undistort, classifier, prior=saved)
     if corners is not None:
         save_corners(corners, size, path)
         print(f"[board] Corners saved to {path}")

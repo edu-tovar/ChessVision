@@ -1,9 +1,12 @@
 """Move detection: image difference + CNN + piece-count rules (no legal-move check).
  
 Called on every "settled" event of the hand tracker:
- 
+
     1. Average the CNN probabilities over a few still frames (less noise).
-    2. Image difference against the last accepted board -> squares that changed.
+    2. Image difference against the last accepted board -> squares that changed. It is
+       taken in COLOUR (largest change of B, G, R): in grey the light pieces and the light
+       squares look the same (~190 vs ~185 grey levels), so a white piece leaving or reaching
+       a light square was invisible and its move could not be read.
     3. constraints.solve() with the UNCHANGED squares fixed to their previous class:
        the CNN only decides the squares that really changed, and the result respects
        the piece counts (1 king, 1 queen, ...).
@@ -12,9 +15,15 @@ Called on every "settled" event of the hand tracker:
        2 emptied + 1 filled = en passant. Anything else -> "unclear" (not committed).
        The piece on the destination square is ALWAYS the one the CNN reads there: it is
        never copied from the square that was emptied.
- 
+    5. Safety net: if 3-4 give no move and the CNN reading of the whole board (what the R key
+       does) differs from the stored position on squares the image difference did not flag,
+       those squares are freed too and the move is read again.
+
 If a reading is not committed, the reference frame is kept, so the next "settled" compares
-against the last good board and can still recover the move.
+against the last good board and can still recover the move. When it is committed (a move or
+"no change"), the changed squares that the reading does not explain (the whole-board CNN
+reading disagrees with the new position there) keep their old reference too: before, a "no
+change" replaced the whole reference and an unread move was absorbed and lost until R.
 """
 from __future__ import annotations
  
@@ -38,6 +47,7 @@ class MoveResult:
     reason: str = ""                            # why it is not ok / "no change"
     changes: list[tuple[str, str, str]] = field(default_factory=list)   # (square, old, new)
     changed_squares: list[str] = field(default_factory=list)            # from the image difference
+    missed_squares: list[str] = field(default_factory=list)             # whole-board CNN reading disagrees, image did not
     confidence: float = 1.0                     # lowest CNN probability among the changed squares
     overridden: dict[str, tuple[str, str]] = field(default_factory=dict)  # {square: (CNN argmax, after rules)}
     position: dict[str, str] = field(default_factory=dict)              # board after the reading
@@ -85,15 +95,28 @@ class MoveDetector:
         self.diff_threshold = diff_threshold
         self.min_changed_fraction = min_changed_fraction
         self.position: dict[str, str] = {}
-        self.ref_gray: np.ndarray | None = None
+        self.ref_img: np.ndarray | None = None      # blurred BGR frame of the last accepted board
         self._masks: dict[str, np.ndarray] | None = None
- 
+
     # --- State ----------------------------------------------------------------
     def reset(self, frame: np.ndarray, position: dict[str, str] | str = INITIAL_FEN) -> None:
         """Start from a known position (FEN or {square: class}) with `frame` as reference."""
         self.position = fen_to_classes(position) if isinstance(position, str) else dict(position)
-        self.ref_gray = self._gray(frame)
+        self.ref_img = self._blur(frame)
  
+    def set_corners(self, corners: dict, image_transform: np.ndarray | None = None) -> None:
+        """New board corners after the camera or the board moved a little (main.py refinement).
+
+        image_transform (3x3, old image -> new image) moves the reference frame too, so the image
+        difference keeps comparing the same squares and a pending reading can still be recovered.
+        """
+        self.corners = corners
+        self._masks = None
+        if image_transform is not None and self.ref_img is not None:
+            h, w = self.ref_img.shape[:2]
+            self.ref_img = cv2.warpPerspective(self.ref_img, image_transform, (w, h),
+                                               borderMode=cv2.BORDER_REPLICATE)
+
     def read_position(self, frames: list[np.ndarray]) -> dict[str, str]:
         """Position from scratch (no previous position): CNN + rules on all 64 squares."""
         return constraints.solve(self.probabilities(frames), self.clf.classes)
@@ -109,44 +132,74 @@ class MoveDetector:
  
     # --- Image difference -------------------------------------------------------
     @staticmethod
-    def _gray(frame: np.ndarray) -> np.ndarray:
-        return cv2.GaussianBlur(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (5, 5), 0)
- 
+    def _blur(frame: np.ndarray) -> np.ndarray:
+        return cv2.GaussianBlur(frame, (5, 5), 0)
+
     def changed_squares(self, frame: np.ndarray) -> list[str]:
-        """Squares whose pixels changed against the reference frame."""
-        gray = self._gray(frame)
+        """Squares whose pixels changed against the reference frame.
+
+        A pixel changed if ANY colour channel changed more than the threshold. Not in grey: the
+        light (yellow) pieces and the light squares have almost the same grey level, so in grey a
+        white piece on a light square changes ~0-10 % of the square (below the 15 % needed),
+        while in colour (mostly the blue channel) it changes ~40-80 %.
+        """
+        img = self._blur(frame)
         if self._masks is None:
             self._masks = {}
             for sq in SQUARES:
-                m = np.zeros(gray.shape, np.uint8)
+                m = np.zeros(img.shape[:2], np.uint8)
                 cv2.fillConvexPoly(m, square_polygon(self.corners, sq), 255)
                 self._masks[sq] = m > 0
-        moving = cv2.absdiff(gray, self.ref_gray) > self.diff_threshold
+        moving = cv2.absdiff(img, self.ref_img).max(axis=2) > self.diff_threshold
         return [sq for sq, m in self._masks.items() if moving[m].mean() > self.min_changed_fraction]
- 
+
+    def _solve(self, probs: dict[str, np.ndarray], free: list[str]):
+        """Position with only the `free` squares decided by the CNN (+ rules) -> (new, changes, move, reason)."""
+        fixed = {sq: c for sq, c in self.position.items() if sq not in free}
+        new = constraints.solve(probs, self.clf.classes, fixed=fixed)
+        changes = [(sq, self.position[sq], new[sq]) for sq in SQUARES if new[sq] != self.position[sq]]
+        move, reason = interpret(changes)
+        return new, changes, move, reason
+
     # --- Main entry point ---------------------------------------------------------
     def update(self, frames: list[np.ndarray]) -> MoveResult:
         """Read the board after a "settled" event. `frames`: a few undistorted still frames."""
-        if self.ref_gray is None:
+        if self.ref_img is None:
             raise RuntimeError("Call reset() first.")
         changed = self.changed_squares(frames[-1])
-        if not changed:
-            return MoveResult(True, reason="no change", position=dict(self.position))
- 
-        probs = self.probabilities(frames)
-        fixed = {sq: c for sq, c in self.position.items() if sq not in changed}
-        new = constraints.solve(probs, self.clf.classes, fixed=fixed)
- 
-        changes = [(sq, self.position[sq], new[sq]) for sq in SQUARES if new[sq] != self.position[sq]]
+        probs = self.probabilities(frames)          # the CNN always reads the 64 squares anyway
+
+        # Squares where a reading of the whole board (what the R key does) disagrees with the stored
+        # position although the image difference did not flag them
+        full = constraints.solve(probs, self.clf.classes)
+        missed = [sq for sq in SQUARES if sq not in changed and full[sq] != self.position[sq]]
+
+        free = changed
+        new, changes, move, reason = self._solve(probs, free)
+        if move is None and missed:                 # the image difference may have missed a square
+            alt = self._solve(probs, changed + missed)
+            if alt[2] is not None:
+                free = changed + missed
+                new, changes, move, reason = alt
+
         cidx = {c: i for i, c in enumerate(self.clf.classes)}
-        conf = min((float(probs[sq][cidx[new[sq]]]) for sq in changed), default=1.0)
-        move, reason = interpret(changes)
+        conf = min((float(probs[sq][cidx[new[sq]]]) for sq in free), default=1.0)
         piece = new[move[2:]] if move else None
-        cnn = {sq: self.clf.classes[int(probs[sq].argmax())] for sq in changed}
-        overridden = {sq: (cnn[sq], new[sq]) for sq in changed if cnn[sq] != new[sq]}
- 
-        ok = move is not None or reason == "no change"
-        if ok:                                       # commit: new position and new reference
+        cnn = {sq: self.clf.classes[int(probs[sq].argmax())] for sq in free}
+        overridden = {sq: (cnn[sq], new[sq]) for sq in free if cnn[sq] != new[sq]}
+
+        ok = move is not None or not changes
+        if ok:                                      # commit: new position and new reference
+            # ...except on changed squares that this reading does not explain (the whole-board CNN
+            # reading disagrees with the new position there): they keep the old reference, so the
+            # next reading looks at them again instead of absorbing a move it could not read.
             self.position = new
-            self.ref_gray = self._gray(frames[-1])
-        return MoveResult(ok, move, piece, reason, changes, changed, conf, overridden, new)
+            self._set_reference(frames[-1], keep=[sq for sq in changed if full[sq] != new[sq]])
+        return MoveResult(ok, move, piece, reason, changes, changed, missed, conf, overridden, new)
+
+    def _set_reference(self, frame: np.ndarray, keep: list[str]) -> None:
+        img = self._blur(frame)
+        for sq in keep:
+            m = self._masks[sq]
+            img[m] = self.ref_img[m]
+        self.ref_img = img

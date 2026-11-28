@@ -24,9 +24,27 @@ FRAME_HEIGHT = 720
 CHESSBOARD_SHAPE = (9, 6)
 SQUARE_SIZE_MM = 24.0        # measured side of a square on the PRINTED pattern
 
-# --- Board corners (board/corners.py) ------------------------------------
-# Clicked once in the order a1, h1, h8, a8 (fixed stand) and reused. Not uploaded: it depends on the set-up.
+# --- Board corners (board/corners.py, board/detect.py) -------------------
+# Detected automatically at start-up (no clicks) and refined during the game when the camera or
+# the board moves a little. Saved for the scripts and to remember White's side. Not uploaded.
 BOARD_CORNERS_FILE = DATA_DIR / "board" / "corners.json"
+XCORNER_SIGMA = 2.0           # px: smoothing of the Hessian that finds the grid corners (saddle points)
+XCORNER_MIN_SCORE = 0.55      # ring test: 1 = perfect grid corner, straight edge = -0.5, flat = -1
+XCORNER_MIN_CONTRAST = 6.0    # grey-level std on the ring below which the point is flat
+BOARD_MIN_GRID_POINTS = 12    # grid corners needed to fit the lattice (initial position: ~20-35 of 49)
+BOARD_MIN_CONTRAST = 8.0      # light/dark alternation (grey levels) of the 64 squares to accept a board
+BOARD_SIDE_MIN_SCORE = 8.0    # CNN evidence needed to decide White's side (initial position ~ 100)
+BOARD_DETECT_STABLE_FRAMES = 5    # consecutive frames with the same board before accepting it
+BOARD_DETECT_STABLE_PX = 3.0      # max corner difference between those frames
+BOARD_DETECT_TIMEOUT = 20.0       # s without a stable board -> click the corners by hand
+BOARD_CONFIRM_SECONDS = 2.0       # the detected grid is shown this long before going on
+# Live refinement (main.py): only while the scene is still, and always just before reading a move.
+BOARD_REFINE_EVERY = 15           # frames between two refinements
+BOARD_REFINE_STILL_FRAMES = 5     # still frames with no hand needed before refining
+BOARD_REFINE_STUCK_FRAMES = 30    # still frames in the "hand" state (board bumped?) before refining
+BOARD_REFINE_MIN_SHIFT = 1.0      # px: smaller corner changes are noise and are ignored
+BOARD_REFINE_MAX_SHIFT = 0.4      # squares: search radius; larger movements -> A (re-detect) in main.py
+BOARD_REFINE_MIN_POINTS = 12      # grid corners that must be found to trust a refinement
 
 # --- Hand tracker (tracker/hand.py) ---------------------------------------
 # Areas in px at 1280x720 with the overhead stand (a board of ~600 px -> square of ~75 px).
@@ -47,9 +65,17 @@ KALMAN_MEASUREMENT_NOISE = 25.0   # (px)^2: centroid jitter
 SETTLE_DIFF_THRESHOLD = 25    # grey-level change between frames that counts as motion
 SETTLE_MAX_MOTION_PX = 300    # moving pixels allowed in a "still" frame
 SETTLE_FRAMES = 10            # still frames after the hand leaves -> "settled" (read the board)
+# Ghosts: a "hand" that does not move is compared with the background. If the board under it has
+# the same texture, only with other light (a shadow that left, camera exposure), it is a lighting
+# change frozen into the foreground: the background is re-learnt (as with the B key).
+HAND_STUCK_FRAMES = 30        # still frames in "hand" before checking it (~1 s)
+GHOST_MIN_CORRELATION = 0.8   # texture match with the background (NCC, 0-1) from which it is a ghost
+GHOST_WINDOW = 15             # px, window of the local correlation
+GHOST_MIN_TEXTURE = 8         # grey-level std the background needs in a window to compare it
 
 # --- Move detection (moves/detector.py) -----------------------------------
-MOVE_DIFF_THRESHOLD = 30          # grey-level change (blurred) that counts as a changed pixel
+MOVE_DIFF_THRESHOLD = 30          # change in any colour channel (blurred) that counts as a changed pixel
+                                  # (not grey: light pieces and light squares have the same grey level)
 MOVE_MIN_CHANGED_FRACTION = 0.15  # share of a square's pixels that must change to re-read it
 MOVE_AVG_FRAMES = 3               # still frames averaged by the CNN after "settled"
 

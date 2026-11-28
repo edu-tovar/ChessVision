@@ -6,7 +6,7 @@ Usage (from the repository root; the board corners must be set: python scripts/b
     python scripts/tracker.py record test.mp4            # record undistorted camera video to test offline later
 
 Keys: SPACE = pause | B = re-learn background | M = show/hide foreground mask | ESC/Q = quit
-Events (hand_in, hand_out, settled) are printed with the frame number.
+Events (hand_in, hand_out, ghost, settled) are printed with the frame number.
 """
 from __future__ import annotations
 
@@ -75,7 +75,8 @@ def cmd_live(args):
             res = tracker.update(frame)
             if res.event:
                 last_event = f"{res.event} @ {n}"
-                print(f"[{n:5d}] {res.event}" + (f"  (tip on {res.tip_square})" if res.tip_square else ""))
+                print(f"[{n:5d}] {res.event}" + (f"  (tip on {res.tip_square})" if res.tip_square else "")
+                      + (f"  (texture match {res.ghost_score:.2f})" if res.ghost_score is not None else ""))
             view = draw_track(draw_grid(frame, corners, labels=False), res)
             if show_mask:
                 view[res.fg_mask > 0] = (0.5 * view[res.fg_mask > 0] + (0, 0, 127)).astype("uint8")
