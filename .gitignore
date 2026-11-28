@@ -49,3 +49,6 @@ training/logs/
 
 # --- Documentación (no se sube) ---
 docs/
+
+# --- Chess engine (downloaded, not uploaded) ---
+engines/

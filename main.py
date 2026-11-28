@@ -6,6 +6,10 @@
                     scene is still ("settled") the move detector (moves/detector.py) re-reads only
                     the squares that changed in the image, applies the piece-count rules and gets
                     the move. The digital board shows the position; the move squares are highlighted.
+    4. Game       - python-chess keeps the game (turn, en passant, check/mate, SAN, move list) and
+                    Stockfish analyses every new position for a fixed time in a background process:
+                    when it finishes, the eval bar and the best-move arrow are updated.
+                    Castling and promotions are not supported (they are reported as illegal).
  
 Usage (from the repository root):
     python main.py
@@ -14,6 +18,13 @@ Usage (from the repository root):
     python main.py --scale 0.6              # smaller window
     python main.py --fen initial            # assume the initial position instead of reading it with the CNN
     python main.py --fen "<FEN>"            # start from a given position
+    python main.py --turn b                 # Black to move at the start (ignored with a full FEN)
+    python main.py --think 2.0              # Stockfish thinks 2 s per position
+    python main.py --no-engine              # no analysis
+    python main.py --arrows white           # best move only when White is to move (both|white|black|none)
+ 
+Live keys:  C = read the board now | R = re-read the whole position | B = re-learn background |
+            M = foreground mask | A = best-move arrows (both/white/black/none) | ESC/Q = quit
  
 Live keys:  C = read the board now | R = re-read the whole position | B = re-learn background |
             M = foreground mask | ESC/Q = quit
@@ -25,6 +36,7 @@ import argparse
 import sys
 import time
 from collections import deque
+from dataclasses import replace
 from pathlib import Path
  
 import cv2
@@ -36,6 +48,9 @@ from chessvision import config                                          # noqa: 
 from chessvision.board.corners import INITIAL_FEN, draw_grid, get_corners  # noqa: E402
 from chessvision.board.geometry import FILES                            # noqa: E402
 from chessvision.camera import Undistorter, open_camera, read_image     # noqa: E402
+from chessvision.game.display import draw_eval_bar, draw_info_panel     # noqa: E402
+from chessvision.game.engine import EngineAnalyzer                      # noqa: E402
+from chessvision.game.record import GameRecord                          # noqa: E402
 from chessvision.moves.detector import MoveDetector                     # noqa: E402
 from chessvision.pieces.classifier import PieceClassifier               # noqa: E402
 from chessvision.security import decoder as dec                         # noqa: E402
@@ -49,7 +64,8 @@ SYMBOL = {"empty": "", "white_pawn": "P", "white_knight": "N", "white_bishop": "
           "black_rook": "r", "black_queen": "q", "black_king": "k"}
 STATE_COLOR = {"idle": (0, 255, 0), "hand": (0, 0, 255), "settling": (0, 200, 255)}
 LOW_CONF = 0.6
- 
+ARROW_MODES = ("both", "white", "black", "none")
+
  
 # --- Drawing helpers ------------------------------------------------------------------
 def put(img, text, org, color=(0, 255, 255), scale=0.7, thick=2):
@@ -57,8 +73,8 @@ def put(img, text, org, color=(0, 255, 255), scale=0.7, thick=2):
     cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, thick, cv2.LINE_AA)
  
  
-def draw_digital_board(pred: dict | None, changed: set[str], size: int) -> np.ndarray:
-    """Digital board (White at the bottom) with the CNN reading of each square."""
+def draw_digital_board(pred: dict | None, changed: set[str], size: int, best: str | None = None) -> np.ndarray:
+    """Digital board (White at the bottom) with the CNN reading of each square and the best move."""
     m = size // 16                                     # margin for the coordinates
     s = (size - 2 * m) // 8
     img = np.full((size, size, 3), 40, np.uint8)
@@ -83,6 +99,11 @@ def draw_digital_board(pred: dict | None, changed: set[str], size: int) -> np.nd
             (tw, th), _ = cv2.getTextSize(letter, cv2.FONT_HERSHEY_SIMPLEX, s / 70, 2)
             cv2.putText(img, letter, (cx - tw // 2, cy + th // 2), cv2.FONT_HERSHEY_SIMPLEX, s / 70,
                         (30, 30, 30) if white else (245, 245, 245), 2, cv2.LINE_AA)
+    if best:                                           # engine's best move: arrow from -> to
+        (f0, r0), (f1, r1) = (FILES.index(best[0]), int(best[1])), (FILES.index(best[2]), int(best[3]))
+        p0 = (m + f0 * s + s // 2, m + (8 - r0) * s + s // 2)
+        p1 = (m + f1 * s + s // 2, m + (8 - r1) * s + s // 2)
+        cv2.arrowedLine(img, p0, p1, (0, 160, 0), max(3, s // 10), cv2.LINE_AA, tipLength=0.25)
     for i in range(8):
         cv2.putText(img, FILES[i], (m + i * s + s // 2 - 6, size - m // 4), cv2.FONT_HERSHEY_SIMPLEX,
                     0.5, (220, 220, 220), 1, cv2.LINE_AA)
@@ -91,33 +112,33 @@ def draw_digital_board(pred: dict | None, changed: set[str], size: int) -> np.nd
     return img
  
  
-def board_to_fen(pred: dict) -> str:
-    rows = []
-    for rank in range(8, 0, -1):
-        row, empty = "", 0
-        for f in FILES:
-            s = SYMBOL[pred[f"{f}{rank}"][0]]
-            if not s:
-                empty += 1
-            else:
-                row += (str(empty) if empty else "") + s
-                empty = 0
-        rows.append(row + (str(empty) if empty else ""))
-    return "/".join(rows)
+def draw_game_panel(pred: dict, changed: set[str], size: int, record: GameRecord,
+                    engine: EngineAnalyzer, waiting: bool, arrows: str = "both") -> np.ndarray:
+    """[eval bar | digital board + best-move arrow | info]. Only called when something changed."""
+    a = engine.latest
+    current = a if a is not None and a.fen == record.board.fen() else None   # arrow only if up to date
+    side = "white" if record.board.turn else "black"
+    if current is not None and arrows not in ("both", side):              # hidden for this side
+        current = replace(current, best_uci=None, best_san=None)          # eval is still shown
+    board = draw_digital_board(pred, changed, size, current.best_uci if current else None)
+    if waiting:                                        # the reading is waiting for the hand to leave
+        put(board, "waiting for the hand...", (20, 25), (0, 200, 255), 0.6, 1)
+    return np.hstack([draw_eval_bar(a, size), board, draw_info_panel(record, current, engine, size)])
+
  
- 
+
 class Fps:
     def __init__(self):
         self.prev, self.value = time.perf_counter(), 0.0
- 
+
     def tick(self) -> float:
         now = time.perf_counter()
         inst = 1.0 / max(now - self.prev, 1e-6)
         self.value = inst if self.value == 0 else 0.9 * self.value + 0.1 * inst
         self.prev = now
         return self.value
- 
- 
+
+
 # --- 1. Security ------------------------------------------------------------------------
 def build_matcher() -> PieceMatcher | None:
     set_dir = config.SECURITY_DIR / config.SECURITY_REFERENCE_SET
@@ -129,8 +150,8 @@ def build_matcher() -> PieceMatcher | None:
                 matcher.add_reference(label, img, ref_id=n)
                 n += 1
     return matcher if n else None
- 
- 
+
+
 def run_security(cap, undistort, scale: float) -> bool:
     """Returns True when unlocked (or skipped with S), False if the user quits."""
     matcher = build_matcher()
@@ -143,7 +164,7 @@ def run_security(cap, undistort, scale: float) -> bool:
     text = {dec.IDLE: "Show a key piece in the box", dec.OBSERVING: "Hold the piece still...",
             dec.WAIT_REMOVAL: "Remove the piece", dec.UNLOCKED: "UNLOCKED"}
     print("[security] Show the 4 key pieces one at a time (R = reset, S = skip, ESC = quit)")
- 
+
     while True:
         ok, raw = cap.read()
         if not ok:
@@ -154,7 +175,7 @@ def run_security(cap, undistort, scale: float) -> bool:
         if new is not None:
             event, event_t = new, time.monotonic()
             print(f"[security] {new.kind}: {new.message}")
- 
+
         view = frame.copy()
         mask = decoder.matcher.piece_mask(roi)
         if mask is not None:
@@ -175,7 +196,7 @@ def run_security(cap, undistort, scale: float) -> bool:
             ok_ev = event.kind in ("accepted", "unlocked")
             put(view, event.message, (15, 690), (0, 255, 0) if ok_ev else (0, 0, 255), 0.8)
         cv2.imshow(WINDOW, cv2.resize(view, None, fx=scale, fy=scale))
- 
+
         if new is not None and new.kind == "unlocked":
             cv2.waitKey(1000)                          # let the user see it
             return True
@@ -186,11 +207,21 @@ def run_security(cap, undistort, scale: float) -> bool:
             decoder.reset()
         if k == ord("s"):
             print("[security] Skipped.")
-            return True
+            return True                                                
+ 
+ 
+# --- 1. Security ------------------------------------------------------------------------
+def build_matcher() -> PieceMatcher | None:
+    ...                                                
+ 
+ 
+def run_security(cap, undistort, scale: float) -> bool:
+    ...                                                
  
  
 # --- 3. Live ------------------------------------------------------------------------------
-def run_live(cap, undistort, corners: dict, scale: float, start_fen: str) -> None:
+def run_live(cap, undistort, corners: dict, scale: float, start_fen: str,
+             white_to_move: bool, engine: EngineAnalyzer, arrows: str = "both") -> None:
     clf = PieceClassifier()
     ok, raw = cap.read()
     if not ok:
@@ -210,7 +241,7 @@ def run_live(cap, undistort, corners: dict, scale: float, start_fen: str) -> Non
             detector.reset(frames[-1], INITIAL_FEN if start_fen == "initial" else start_fen)
  
     def as_pred(conf: dict[str, float] | None = None) -> dict:
-        """Detector position in the format of draw_digital_board / board_to_fen."""
+        """Detector position in the format of draw_digital_board."""
         conf = conf or {}
         return {sq: (c, conf.get(sq, 1.0)) for sq, c in detector.position.items()}
  
@@ -221,10 +252,14 @@ def run_live(cap, undistort, corners: dict, scale: float, start_fen: str) -> Non
         recent.append(undistort(raw))
     start_position(recent)
     pred, changed, cnn_ms = as_pred(), set(), 0.0
-    moves: list[str] = []
+    full_fen = len(start_fen.split()) >= 2             # a full FEN brings its own side to move
+    record = GameRecord(start_fen if full_fen else detector.position, white_to_move)
+    engine.submit(record.board)
+    panel, panel_key = None, None
     last_msg, msg_color = "", (255, 255, 255)
-    print(f"[board] start: {board_to_fen(pred)}")
-    print("[live] C = read now, R = re-read position, B = re-learn background, M = mask, ESC = quit")
+    print(f"[game] start: {record.board.fen()}")
+    print("[live] C = read now, R = re-read position, B = re-learn background, M = mask, "
+          "A = arrows, ESC = quit")
  
     while True:
         ok, raw = cap.read()
@@ -242,11 +277,17 @@ def run_live(cap, undistort, corners: dict, scale: float, start_fen: str) -> Non
             show_mask = not show_mask
         if key == ord("b"):
             tracker.relearn(frame)
+        if key == ord("a"):                            # best move shown for: both -> white -> black -> none
+            arrows = ARROW_MODES[(ARROW_MODES.index(arrows) + 1) % len(ARROW_MODES)]
+            last_msg, msg_color = f"best move: {arrows}", (0, 255, 255)
+            print(f"[game] best move shown for: {arrows}")
         if key == ord("r"):                            # resynchronise: whole position from the CNN + rules
             detector.reset(frame, detector.read_position(list(recent)))
+            record.resync(detector.position, flip_turn=False, note="position re-read")
+            engine.submit(record.board)
             pred, changed = as_pred(), set()
             last_msg, msg_color = "position re-read", (0, 255, 255)
-            print(f"[board] re-read: {board_to_fen(pred)}")
+            print(f"[game] re-read: {record.board.fen()}")
         if res.event:
             last_event = res.event
         if res.event == "settled" or key == ord("c"):
@@ -254,12 +295,17 @@ def run_live(cap, undistort, corners: dict, scale: float, start_fen: str) -> Non
             mv = detector.update(list(recent))
             cnn_ms = (time.perf_counter() - t0) * 1000
             if mv.ok and mv.move:
-                moves.append(mv.move)
                 changed = {sq for sq, _, _ in mv.changes}
                 pred = as_pred({sq: mv.confidence for sq in changed})
-                last_msg = f"{len(moves)}. {mv.move} {mv.piece}  (conf {mv.confidence:.2f})"
-                msg_color = (0, 165, 255) if mv.confidence < LOW_CONF or mv.overridden else (0, 255, 0)
-                print(f"[move] {last_msg}   {board_to_fen(pred)}   ({cnn_ms:.0f} ms)")
+                push = record.push(mv.move)
+                if push.legal:
+                    last_msg = f"{record.last_move_text()}  (conf {mv.confidence:.2f})"
+                    msg_color = (0, 165, 255) if mv.confidence < LOW_CONF or mv.overridden else (0, 255, 0)
+                else:                                  # provisional: accept what the camera sees
+                    record.resync(detector.position, note=f"illegal {mv.move}: {push.reason}")
+                    last_msg, msg_color = f"ILLEGAL {mv.move}: {push.reason}", (0, 0, 255)
+                engine.submit(record.board)
+                print(f"[move] {last_msg}   {record.board.fen()}   ({cnn_ms:.0f} ms)")
                 for sq, (cnn, rule) in mv.overridden.items():
                     print(f"[move]   rules changed {sq}: CNN {cnn} -> {rule}")
             elif mv.ok:
@@ -282,15 +328,17 @@ def run_live(cap, undistort, corners: dict, scale: float, start_fen: str) -> Non
             put(view, f"over {res.tip_square}", (15, 105), (0, 255, 255))
         if last_msg:
             put(view, last_msg, (15, 140), msg_color)
-        put(view, f"last event: {last_event}   |   move read {cnn_ms:.0f} ms   |   moves: {len(moves)}",
+        put(view, f"last event: {last_event}   |   move read {cnn_ms:.0f} ms   |   moves: {len(record.history)}",
             (15, h - 20), (255, 255, 255), 0.6, 1)
  
-        panel = draw_digital_board(pred, changed, h)
-        if res.state != "idle":                         # the reading is waiting for the hand to leave
-            put(panel, "waiting for the hand...", (20, 25), (0, 200, 255), 0.6, 1)
+        # The game panel is rebuilt only when its content changes, not every frame
+        waiting = res.state != "idle"
+        key_panel = (record.version, frozenset(changed), engine.latest, engine.thinking, waiting, arrows)
+        if key_panel != panel_key:
+            panel, panel_key = draw_game_panel(pred, changed, h, record, engine, waiting, arrows), key_panel
         out = np.hstack([view, panel])
         cv2.imshow(WINDOW, cv2.resize(out, None, fx=scale, fy=scale) if scale != 1 else out)
- 
+
  
 # --- main ---------------------------------------------------------------------------------
 def main():
@@ -301,10 +349,18 @@ def main():
     ap.add_argument("--camera", type=int, default=config.CAMERA_INDEX)
     ap.add_argument("--fen", default="read",
                     help='start position: "read" = CNN + rules (default), "initial", or a FEN')
+    ap.add_argument("--turn", choices=("w", "b"), default="w",
+                    help="side to move at the start (ignored with a full FEN)")
+    ap.add_argument("--engine", default=str(config.ENGINE_PATH), help="path to the Stockfish executable")
+    ap.add_argument("--think", type=float, default=config.ENGINE_TIME, help="engine seconds per position")
+    ap.add_argument("--no-engine", action="store_true", help="no Stockfish analysis")
+    ap.add_argument("--arrows", choices=ARROW_MODES, default=config.BEST_MOVE_FOR,
+                    help="side(s) whose best move is shown: both, white, black or none")
     args = ap.parse_args()
  
     cap = open_camera(args.camera)
     undistort = Undistorter.from_file()
+    engine = EngineAnalyzer(None if args.no_engine else args.engine, args.think)   # loads while idle
     try:
         if not args.no_security and not run_security(cap, undistort, args.scale):
             return
@@ -313,8 +369,9 @@ def main():
         if corners is None:
             print("No board corners: quitting.")
             return
-        run_live(cap, undistort, corners, args.scale, args.fen)
+        run_live(cap, undistort, corners, args.scale, args.fen, args.turn == "w", engine, args.arrows)
     finally:
+        engine.close()
         cap.release()
         cv2.destroyAllWindows()
  

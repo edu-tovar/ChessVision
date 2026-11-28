@@ -88,3 +88,13 @@ DECODER_MIN_SHARE = 0.6      # share of the inlier-weighted vote the winner need
 # object that only now and then looks like a piece. 0.5 rejected a real rook held in a fist.
 DECODER_MIN_RECOGNISED = 0.25
 DECODER_IDLE_RESET = 10.0    # s without any piece -> the partially entered key is cleared
+
+# --- Engine (game/engine.py) ----------------------------------------------
+# Stockfish is not uploaded: download it from https://stockfishchess.org/download/ (Windows,
+# "AVX2" build on any recent CPU) and leave the .exe at this path (or use --engine PATH).
+ENGINE_PATH = ROOT_DIR / "engines" / "stockfish.exe"
+ENGINE_TIME = 1.0        # s thinking per position (fixed: bar and best move appear once, at the end)
+ENGINE_THREADS = 2       # CPU threads for Stockfish (the camera loop and the CNN keep the rest)
+ENGINE_HASH_MB = 64
+BEST_MOVE_FOR = "both"   # both | white | black | none: side(s) whose best move is shown (arrow + text).
+                         # Can be changed live with the A key.
