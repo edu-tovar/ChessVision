@@ -92,7 +92,7 @@ Defaults come from `config.py`.
 The 4 corners of the board are found automatically every time `main.py` starts: no clicks. During the game they are refined, so a small bump of the camera or the board does not break the move reading.
 
 - **Detection (start-up).** X-corners of the 8x8 grid (saddle points of the image + a ring test: 4 alternating light/dark sectors) → they are grown into a lattice and a homography is fitted (RANSAC + trimmed least squares) → the 8x8 window of the board is the one that contains every X-corner and whose 64 squares alternate light/dark best (sampled near the corners of each square, where pieces do not stand). Pieces hide part of the grid: in the initial position ~30 of the 49 inner corners are enough. a1 is the dark corner on White's side: the side is read with the CNN (white pieces on the low ranks); if there are no pieces to tell, the side of the last saved corners is used. The board is accepted after 5 consecutive frames with the same corners and the grid is shown for 2 s.
-- **Refinement (live).** Just before every move reading, and every 15 frames while the board is still, the 49 inner grid corners are predicted with the current corners and matched with the X-corners found near them (up to 0.4 squares away) → homography (or affine change if only a band of the grid is visible). If the corners moved ≥ 1 px they are updated, together with the hand-tracker background and the reference frame of the move detector (warped with the same transform, so the image difference does not see every square as changed). A movement of ~1 square is rejected (the grid is periodic; the board border tells them apart): press A to detect the board again.
+- **Refinement (live).** Just before every move reading, and every 15 frames while the board is still, the 49 inner grid corners are predicted with the current corners and matched with the X-corners found near them (up to 0.4 squares away) → homography (or affine change if only a band of the grid is visible). If the corners moved ≥ 1 px they are updated, together with the hand-tracker background and the reference frame of the move detector (warped with the same transform, so the image difference does not see every square as changed). A movement of ~1 square is rejected (the grid is periodic; the board border tells them apart): press D to detect the board again.
 - On synthetic overhead frames (initial position with leaning pieces and shadows, rotations, perspective, dim light, a hand, a calibration sheet next to the board) the corners are found with < 1 px error in ~20 ms; a refinement takes ~9 ms and its noise on a still board stays < 0.6 px.
 
 ### Files involved
@@ -108,7 +108,7 @@ The 4 corners of the board are found automatically every time `main.py` starts: 
 
 | Command | Result |
 |---|---|
-| `python main.py` | Detects the board, then the live game (refinement on its own; A = detect again) |
+| `python main.py` | Detects the board, then the live game (refinement on its own; D = detect again) |
 | `python main.py --corners manual` | Click a1, h1, h8, a8 instead |
 | `python main.py --corners saved` | Reuse `data/board/corners.json` without detecting |
 | `python scripts/board.py detect photos/` | Detection on photos; with `<photo>.corners.json` (from `test_photos.py`) prints the error in px |
