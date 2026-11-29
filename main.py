@@ -9,7 +9,8 @@
                     the squares that changed in the image, applies the piece-count rules and gets
                     the move. The digital board shows the position; the move squares are highlighted.
                     The corners are refined on the grid before each reading and while the board is
-                    still, so a small bump of the camera or the board does not break the reading.
+                    still, so a small bump of the camera or the board does not break the reading;
+                    if the board moved more than that, it is detected again on its own.
     4. Game      - python-chess keeps the game (turn, en passant, check/mate, SAN, move list) and
                     Stockfish analyses every new position for a fixed time in a background process:
                     when it finishes, the eval bar and the best-move arrow are updated.
@@ -51,7 +52,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from chessvision import config                                          # noqa: E402
 from chessvision.board.corners import INITIAL_FEN, draw_grid, get_corners, save_corners  # noqa: E402
 from chessvision.board.detect import (corners_array, detect_board, match_names,  # noqa: E402
-                                      refine_corners)
+                                      refine_corners, square_size)
 from chessvision.board.geometry import FILES                            # noqa: E402
 from chessvision.camera import Undistorter, open_camera, read_image     # noqa: E402
 from chessvision.game.display import draw_eval_bar, draw_info_panel     # noqa: E402
@@ -255,6 +256,29 @@ def run_live(cap, undistort, corners: dict, scale: float, start_fen: str, clf: P
         grid_msg, grid_t = f"grid {why}", time.monotonic()
         print(f"[board] corners {why}")
 
+    def redetect(img: np.ndarray, auto: bool) -> bool:
+        """Whole-board detection again (board moved too much to refine), keeping the names a1..a8.
+
+        Automatic (the grid was lost while the scene is still): only accepted if the squares keep
+        about the same size, so it does not jump to another checker pattern in view.
+        """
+        nonlocal grid_lost, grid_msg, grid_t
+        det = detect_board(img)
+        if det is None:
+            if not auto:
+                grid_msg, grid_t = "board not found (whole board in view, no hands)", time.monotonic()
+            return False
+        new = match_names(det.corners, corners)                     # same a1 as before
+        ratio = square_size(new) / square_size(corners)
+        if auto and abs(np.log(ratio)) > config.BOARD_REDETECT_MAX_SCALE:
+            print(f"[board] re-detected board ignored: squares x{ratio:.2f} the size of the current ones")
+            return False
+        T = cv2.getPerspectiveTransform(np.float32(corners_array(corners)), np.float32(corners_array(new)))
+        how = "re-detected automatically" if auto else "re-detected"
+        move_board(new, T, img, f"{how} ({det.n_inner}/49 grid corners)")
+        grid_lost = 0
+        return True
+
     while len(recent) < config.MOVE_AVG_FRAMES:        # a few frames for the initial reading
         ok, raw = cap.read()
         if not ok:
@@ -304,17 +328,11 @@ def run_live(cap, undistort, corners: dict, scale: float, start_fen: str, clf: P
         if res.event == "ghost":
             print(f"[tracker] still blob, board texture unchanged (match {res.ghost_score:.2f}): "
                   "lighting change, background re-learnt")
-        if key == ord("d"):                            # board moved too much to refine: detect it again
-            det = detect_board(frame)
-            if det is None:
-                grid_msg, grid_t = "board not found (whole board in view, no hands)", time.monotonic()
-            else:
-                new = match_names(det.corners, corners)           # same a1 as before
-                T = cv2.getPerspectiveTransform(np.float32(corners_array(corners)), np.float32(corners_array(new)))
-                move_board(new, T, frame, f"re-detected ({det.n_inner}/49 grid corners)")
-                grid_lost = 0
+        if key == ord("d"):                            # detect the board again by hand
+            redetect(frame, auto=False)
         # Refine the corners just before every reading, and from time to time while the board is still
-        # (also when a still "hand" does not go away: the board may have been bumped)
+        # (also when a still "hand" does not go away: the board may have been bumped, and the tracker
+        # sees the whole moved board as foreground)
         due = n - last_refine >= config.BOARD_REFINE_EVERY and (
             (res.state == "idle" and still_frames >= config.BOARD_REFINE_STILL_FRAMES) or
             (res.state == "hand" and still_frames >= config.BOARD_REFINE_STUCK_FRAMES))
@@ -325,6 +343,11 @@ def run_live(cap, undistort, corners: dict, scale: float, start_fen: str, clf: P
             if ref is not None and ref.shift >= config.BOARD_REFINE_MIN_SHIFT:
                 move_board(ref.corners, ref.transform, frame,
                            f"refined: moved {ref.shift:.1f} px ({ref.points} grid corners, rms {ref.rms:.2f} px)")
+            elif ref is None and grid_lost >= config.BOARD_REDETECT_AFTER and \
+                    still_frames >= config.BOARD_REFINE_STILL_FRAMES:
+                # Grid not where expected several times with nothing moving: the board moved more
+                # than the refinement follows (> BOARD_REFINE_MAX_SHIFT squares). Find it again.
+                redetect(frame, auto=True)
         if res.event == "settled" or key == ord("c"):
             t0 = time.perf_counter()
             mv = detector.update(list(recent))
@@ -371,8 +394,8 @@ def run_live(cap, undistort, corners: dict, scale: float, start_fen: str, clf: P
             put(view, f"over {res.tip_square}{still}", (15, 105), (0, 255, 255))
         if last_msg:
             put(view, last_msg, (15, 140), msg_color)
-        if grid_lost >= 3:                              # several refinements in a row did not find the grid
-            put(view, "board grid not found where expected: D = detect the board again", (15, h - 50),
+        if grid_lost > config.BOARD_REDETECT_AFTER:     # not refined and not re-detected either
+            put(view, "board grid lost, not re-detected (whole board in view?): D = try again", (15, h - 50),
                 (0, 0, 255), 0.6, 1)
         elif grid_msg and time.monotonic() - grid_t < 4.0:
             put(view, grid_msg, (15, h - 50), (0, 255, 255), 0.6, 1)

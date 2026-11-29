@@ -43,7 +43,9 @@ BOARD_REFINE_EVERY = 15           # frames between two refinements
 BOARD_REFINE_STILL_FRAMES = 5     # still frames with no hand needed before refining
 BOARD_REFINE_STUCK_FRAMES = 30    # still frames in the "hand" state (board bumped?) before refining
 BOARD_REFINE_MIN_SHIFT = 1.0      # px: smaller corner changes are noise and are ignored
-BOARD_REFINE_MAX_SHIFT = 0.4      # squares: search radius; larger movements -> D (re-detect) in main.py
+BOARD_REFINE_MAX_SHIFT = 0.4      # squares: search radius; larger movements -> whole-board re-detection
+BOARD_REDETECT_AFTER = 2          # failed refinements in a row (still scene) before re-detecting the board
+BOARD_REDETECT_MAX_SCALE = 0.2    # automatic re-detection: max relative change of the square size
 BOARD_REFINE_MIN_POINTS = 12      # grid corners that must be found to trust a refinement
 
 # --- Hand tracker (tracker/hand.py) ---------------------------------------
