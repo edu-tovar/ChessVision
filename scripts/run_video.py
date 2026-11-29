@@ -17,6 +17,7 @@ import main                                                  # noqa: E402
 from chessvision import config                               # noqa: E402
 from chessvision.board.corners import load_corners           # noqa: E402
 from chessvision.game.engine import EngineAnalyzer           # noqa: E402
+from chessvision.pieces.classifier import PieceClassifier    # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("video", type=Path)
@@ -35,7 +36,8 @@ if not cap.isOpened():
 engine = EngineAnalyzer(think_time=args.think)
 try:
     # The video is already undistorted -> identity instead of the Undistorter
-    main.run_live(cap, lambda f: f, corners, args.scale, args.fen, True, engine, args.arrows)
+    main.run_live(cap, lambda f: f, corners, args.scale, args.fen, PieceClassifier(),
+                  white_to_move=True, engine=engine, arrows=args.arrows)
     print("End of video: press any key in the window to close it.")
     cv2.waitKey(0)
 finally:
