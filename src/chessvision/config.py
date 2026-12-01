@@ -59,6 +59,11 @@ HAND_OPEN_K = 5               # morphology kernels (px)
 HAND_CLOSE_K = 15
 HAND_MIN_AREA = 3000          # largest blob below this is not a hand (a piece is ~1500-3000 px)
 HAND_MIN_AREA_INSIDE = 800    # part of it that must be inside the board itself
+HAND_EDGE_PX = 6              # outer edge of the analysed area (board + margin): a hand blob crosses it
+                              # with its arm; a moved piece left on the board does not
+HAND_LEFT_MAX_SQUARES = 3.0   # a still blob that does not reach that edge and is at most this big (in
+                              # squares) is the piece the hand just moved (a king to the next square
+                              # ~1.5-2), not a hand (a hand alone, without its arm, is ~4 or more)
 HAND_ON_FRAMES = 3            # consecutive frames with hand -> "hand_in"
 HAND_OFF_FRAMES = 5           # consecutive frames without hand -> "hand_out"
 HAND_MAX_MISSED = 5           # frames the Kalman filter coasts without measurements
