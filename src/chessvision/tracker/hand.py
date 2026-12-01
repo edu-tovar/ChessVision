@@ -7,9 +7,22 @@ the app WHEN to read the board:
                             |                       |  emits "settled": read the position now
                             |                       +--hand comes back--> HAND
                             +--still "hand" that is only a lighting change--> SETTLING ("ghost")
+                            +--still blob left inside the board (moved pieces)--> SETTLING ("hand_out")
 
 After "settled" the background model is re-initialised with the current frame, so the pieces
 that were just moved become background and do not show up as foreground in the next move.
+
+Pieces left behind: while the hand is there the background is frozen, so when it leaves, the
+piece just moved (its old and its new square) is still foreground. Usually those are two blobs
+smaller than a hand, but a tall piece moved to the next square (every king move, a capture next
+to it...) makes a single blob above HAND_MIN_AREA, and the tracker would never leave HAND (it is
+not a lighting change, so it is not a ghost either). A hand comes with its arm, which crosses
+the outer edge of the analysed area (board + margin); pieces stay inside it. And if the arm is
+not seen (a dark sleeve over the dark table), the hand alone is still bigger than a few pieces.
+So a still blob that does not reach that edge and is not bigger than HAND_LEFT_MAX_SQUARES
+squares, for HAND_OFF_FRAMES frames, is what the hand left behind: the background is re-learnt
+and the tracker goes on to SETTLING, so the move is read as usual (the move detector compares
+with its own reference image, not with this background).
 
 Ghosts: while in HAND the background does not learn (so a hand held still is not absorbed).
 If the light changes after the background was learnt (the arm's shadow leaves the board, the
@@ -43,6 +56,7 @@ class TrackResult:
     velocity: tuple[float, float] | None = None     # px/frame (Kalman)
     tip: tuple[int, int] | None = None              # contour point deepest inside the board
     tip_square: str | None = None                   # square under the tip ("e4")
+    attached: bool = False                          # the blob reaches the outer edge of the analysed area (arm)
     motion: int = 0                                 # pixels of the board area that changed since the last frame
     ghost_score: float | None = None                # still "hand": texture match with the background
     fg_mask: np.ndarray | None = field(default=None, repr=False)
@@ -103,6 +117,11 @@ class HandTracker:
         self.corners = corners
         self.roi = board_mask(corners, frame_shape, margin=config.HAND_BOARD_MARGIN)
         self.inner = board_mask(corners, frame_shape, margin=0.0)
+        # Outer edge of the analysed area (also where the image border cuts it): the arm crosses it
+        k = cv2.getStructuringElement(cv2.MORPH_RECT, (2 * config.HAND_EDGE_PX + 1,) * 2)
+        self.edge = cv2.subtract(self.roi, cv2.erode(self.roi, k, borderType=cv2.BORDER_CONSTANT,
+                                                     borderValue=0))
+        self.square_area = cv2.countNonZero(self.inner) / 64.0
         self.H_inv = np.linalg.inv(board_to_image_homography(corners))   # image -> board coords
         m = cv2.moments(self.inner, binaryImage=True)
         self.center = np.float32([m["m10"] / m["m00"], m["m01"] / m["m00"]])
@@ -117,7 +136,7 @@ class HandTracker:
         self._set_geometry(corners, frame.shape)
         self.relearn(frame)
         self.kf = None
-        self.seen = self.missed = self.still = self.stuck = 0
+        self.seen = self.missed = self.still = self.stuck = self.away = 0
         self.prev_gray = None
         if self.state != "idle":
             self.state = "settling"
@@ -133,6 +152,7 @@ class HandTracker:
         self.missed = 0        # consecutive frames without hand
         self.still = 0         # consecutive still frames while settling
         self.stuck = 0         # consecutive still frames while in "hand"
+        self.away = 0          # consecutive still frames in "hand" with only pieces left behind
         self.prev_gray = None
         self.bg_gray = None    # grey background image (cache, only valid while the model is frozen)
         self.warm = config.MOG2_WARMUP_FRAMES
@@ -193,6 +213,7 @@ class HandTracker:
                 tip = pts[np.argmin(np.linalg.norm(pts - self.center, axis=1))]
                 res.tip = (int(tip[0]), int(tip[1]))
                 res.tip_square = self._square_at(tip)
+                res.attached = cv2.countNonZero(reach & self.edge) > 0
 
         self._kalman(res)
         self._state_machine(frame, res, inside)
@@ -218,6 +239,14 @@ class HandTracker:
             res.position = (float(s[0]), float(s[1]))
             res.velocity = (float(s[2]), float(s[3]))
 
+    def _left_behind(self, res: TrackResult) -> bool:
+        """No hand in this frame, at most the piece(s) it just moved: a blob that does not reach the
+        outer edge (a hand comes with its arm) and is not bigger than a few pieces."""
+        if not res.detected:
+            return True
+        return not res.attached and \
+            cv2.contourArea(res.contour) <= config.HAND_LEFT_MAX_SQUARES * self.square_area
+
     def _state_machine(self, frame: np.ndarray, res: TrackResult, inside: np.ndarray | None) -> None:
         gray = gray_blur(frame)
         motion = 0
@@ -236,17 +265,24 @@ class HandTracker:
 
         if self.state == "idle":
             if self.seen >= config.HAND_ON_FRAMES:
-                self.state, res.event, self.stuck = "hand", "hand_in", 0
+                self.state, res.event, self.stuck, self.away = "hand", "hand_in", 0, 0
         elif self.state == "hand":
             if self.missed >= config.HAND_OFF_FRAMES:
                 self.state, res.event, self.still = "settling", "hand_out", 0
             elif motion > config.SETTLE_MAX_MOTION_PX:
-                self.stuck = 0
+                self.stuck = self.away = 0
             else:
                 # Nothing moves on the board but there is still a "hand": a real hand held still
                 # keeps waiting; a lighting change frozen into the foreground is absorbed.
                 self.stuck += 1
-                if self.stuck >= config.HAND_STUCK_FRAMES and inside is not None:
+                # Only the piece just moved is left (e.g. a king to the next square), not a hand:
+                # it becomes background and the move is read after settling.
+                self.away = self.away + 1 if self._left_behind(res) else 0
+                if self.away >= config.HAND_OFF_FRAMES:
+                    self.relearn(frame)
+                    self.kf = None
+                    self.state, res.event, self.still, self.seen = "settling", "hand_out", 0, 0
+                elif self.stuck >= config.HAND_STUCK_FRAMES and inside is not None:
                     res.ghost_score = texture_match(gray, self.background_gray(), inside)
                     if res.ghost_score is not None and res.ghost_score >= config.GHOST_MIN_CORRELATION:
                         self.relearn(frame)
@@ -254,7 +290,7 @@ class HandTracker:
                         self.state, res.event, self.still, self.seen = "settling", "ghost", 0, 0
         elif self.state == "settling":
             if self.seen >= config.HAND_ON_FRAMES:
-                self.state, res.event, self.stuck = "hand", "hand_in", 0
+                self.state, res.event, self.stuck, self.away = "hand", "hand_in", 0, 0
             elif motion <= config.SETTLE_MAX_MOTION_PX:
                 self.still += 1
                 if self.still >= config.SETTLE_FRAMES:
