@@ -1,9 +1,9 @@
-"""Evalúa un checkpoint: métricas por clase, matriz de confusión y acierto por tablero.
+"""Evaluates a checkpoint: per-class metrics, confusion matrix and per-board accuracy.
 
-Uso:
-    python training/evaluate.py                       # test de ChessReD
+Usage:
+    python training/evaluate.py                       # ChessReD test split
     python training/evaluate.py --split val
-    python training/evaluate.py --real                # data/real_test/<clase>/*.png
+    python training/evaluate.py --real                # data/real_test/<class>/*.png
     python training/evaluate.py --ckpt training/runs/<run>/best.pt
 """
 import argparse
@@ -66,7 +66,7 @@ def plot_confusion(cm, out_path, title):
 
 
 def board_metrics(ds, y_true, y_pred):
-    """Acierto por tablero usando manifest.csv (solo splits de ChessReD)."""
+    """Per-board accuracy using manifest.csv (ChessReD splits only)."""
     manifest = DATA_DIR / "manifest.csv"
     if not manifest.exists():
         return None
@@ -81,7 +81,7 @@ def board_metrics(ds, y_true, y_pred):
             continue
         squares[img] += 1
         errors[img] += int(t != p)
-    boards = [i for i, n in squares.items() if n == 64]   # solo tableros completos
+    boards = [i for i, n in squares.items() if n == 64]   # complete boards only
     if not boards:
         return None
     errs = np.array([errors[i] for i in boards])
@@ -90,7 +90,7 @@ def board_metrics(ds, y_true, y_pred):
 
 
 def save_errors(ds, y_true, y_pred, out_dir, max_per_pair=20):
-    """Copia ejemplos mal clasificados a errors/<real>__como__<pred>/."""
+    """Copies misclassified examples to errors/<real>__como__<pred>/."""
     count = Counter()
     for (path, _), t, p in zip(ds.samples, y_true, y_pred):
         if t == p:
@@ -138,7 +138,7 @@ def main():
     lines = [f"Checkpoint: {args.ckpt}", f"Conjunto: {name} ({len(ds)} recortes)",
              f"Accuracy: {acc:.4f}", f"Accuracy balanceada: {bal_acc:.4f}", "", report]
 
-    # Confusiones más frecuentes
+    # Most frequent confusions
     pairs = [(cm[i, j], CLASSES[i], CLASSES[j])
              for i in labels for j in labels if i != j and cm[i, j]]
     lines.append("Confusiones más frecuentes (real -> predicción):")

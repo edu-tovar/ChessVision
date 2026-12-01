@@ -1,12 +1,12 @@
-"""ChessReD2K -> recortes de casillas por clase en data/pieces/.
+"""ChessReD2K -> square crops by class in data/pieces/.
 
-Para cada imagen con esquinas anotadas:
-  filtro de ángulo -> homografía -> 64 recortes -> data/pieces/<split>/<clase>/
+For each image with annotated corners:
+  angle filter -> homography -> 64 crops -> data/pieces/<split>/<class>/
 
-Uso:
+Usage:
     python training/prepare_data.py
-    python training/prepare_data.py --limit 20     # prueba rápida
-    python training/prepare_data.py --overwrite    # borra data/pieces/ antes
+    python training/prepare_data.py --limit 20     # quick test
+    python training/prepare_data.py --overwrite    # deletes data/pieces/ first
 """
 import argparse
 import csv
@@ -23,11 +23,11 @@ from config import (CHESSRED_DIR, CLASSES, CROP_HEIGHT_SQUARES, DATA_DIR,
                     WARP_SQUARE_PX)
 from chessvision.board.geometry import crop_squares, perspective_ratio
 
-# Esquinas de ChessReD (vista de las blancas) -> casilla
+# ChessReD corners (white's view) -> square
 CORNER_NAMES = {"bottom_left": "a1", "bottom_right": "h1",
                 "top_right": "h8", "top_left": "a8"}
 SPLITS = ("train", "val", "test")
-READ_SCALE = 0.5  # se lee a la mitad (IMREAD_REDUCED_COLOR_2): más rápido y sobra resolución
+READ_SCALE = 0.5  # read at half size (IMREAD_REDUCED_COLOR_2): faster, and resolution is still plenty
 
 
 def load_annotations():
@@ -41,7 +41,7 @@ def load_annotations():
     images = {im["id"]: im for im in ann["images"]}
     corners = {c["image_id"]: {CORNER_NAMES[k]: v for k, v in c["corners"].items()}
                for c in ann["annotations"]["corners"]}
-    labels = {}  # image_id -> {casilla: clase}
+    labels = {}  # image_id -> {square: class}
     for p in ann["annotations"]["pieces"]:
         labels.setdefault(p["image_id"], {})[p["chessboard_position"]] = cat_to_class[p["category_id"]]
 
@@ -50,7 +50,7 @@ def load_annotations():
 
 
 def process(job):
-    """Recorta una imagen y guarda sus casillas. Devuelve filas del manifest."""
+    """Crops an image and saves its squares. Returns manifest rows."""
     im, corners, labels, split, seed = job
     img = cv2.imread(str(CHESSRED_DIR / im["path"]), cv2.IMREAD_REDUCED_COLOR_2)
     if img is None:
@@ -62,7 +62,7 @@ def process(job):
     rows = []
     for square, crop in crops.items():
         cls = labels.get(square, "empty")
-        # Solo se submuestrean las vacías en train; val/test se quedan completos
+        # Empty squares are only subsampled in train; val/test stay complete
         if cls == "empty" and split == "train" and rng.random() > EMPTY_KEEP_RATIO:
             continue
         name = f"G{im['game_id']:03d}_M{im['move_id']:03d}_{square}.png"
@@ -114,7 +114,7 @@ def main():
         w.writerow(["split", "class", "path", "game_id", "image_id", "square"])
         w.writerows(sorted(rows))
 
-    # Resumen por clase
+    # Per-class summary
     print(f"\n{'clase':<14}" + "".join(f"{s:>8}" for s in SPLITS))
     for c in CLASSES:
         print(f"{c:<14}" + "".join(f"{sum(1 for r in rows if r[0] == s and r[1] == c):>8}"

@@ -1,12 +1,12 @@
-"""Entrena la CNN de piezas y guarda el mejor modelo en models/pieces_best.pt.
+"""Trains the piece CNN and saves the best model to models/pieces_best.pt.
 
-Fase 1: backbone congelado, solo se entrena la cabeza.
-Fase 2: fine-tuning de toda la red con early stopping sobre la pérdida de validación.
+Phase 1: frozen backbone, only the head is trained.
+Phase 2: fine-tuning of the whole network with early stopping on the validation loss.
 
-Uso:
-    python training/train.py
-    python training/train.py --model simple_cnn --no-pretrained
-    python training/train.py --epochs-finetune 2 --workers 0     # prueba rápida
+Usage:
+    python training/training.py
+    python training/training.py --model simple_cnn --no-pretrained
+    python training/training.py --epochs-finetune 2 --workers 0     # quick test
 """
 import argparse
 import csv
@@ -43,7 +43,7 @@ def get_device() -> torch.device:
 
 
 def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None):
-    """Una época de train (si hay optimizer) o de validación. Devuelve métricas."""
+    """One training epoch (if there is an optimizer) or validation epoch. Returns metrics."""
     train = optimizer is not None
     model.train(train)
     n_cls = len(CLASSES)
@@ -73,7 +73,7 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None):
     acc = conf.diag().sum().item() / max(n, 1)
     recall = conf.diag().float() / conf.sum(1).clamp(min=1).float()
     present = conf.sum(1) > 0
-    bal_acc = recall[present].mean().item()       # media del acierto por clase
+    bal_acc = recall[present].mean().item()       # mean per-class accuracy
     return {"loss": total_loss / max(n, 1), "acc": acc, "bal_acc": bal_acc}
 
 
@@ -126,7 +126,7 @@ def main():
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     run_dir = RUNS_DIR / f"{datetime.now():%Y%m%d_%H%M%S}_{args.model}"
     run_dir.mkdir(parents=True, exist_ok=True)
-    run_best = run_dir / "best.pt"            # copia por ejecución (para comparar modelos)
+    run_best = run_dir / "best.pt"            # per-run copy (to compare models)
     best_path = MODELS_DIR / "pieces_best.pt"
 
     train_dl, val_dl, train_ds = make_loaders(balanced=not args.loss_weights,
@@ -140,7 +140,7 @@ def main():
     criterion = nn.CrossEntropyLoss(weight=weight, label_smoothing=0.1)
     scaler = torch.amp.GradScaler() if device.type == "cuda" else None
 
-    # Fase 1 solo tiene sentido con pesos preentrenados
+    # Phase 1 only makes sense with pretrained weights
     phases = []
     if pretrained and args.epochs_head > 0:
         phases.append((1, args.epochs_head, LR_HEAD, False))

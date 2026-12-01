@@ -1,16 +1,16 @@
-"""Prueba rápida del modelo de piezas con fotos sueltas.
+"""Quick test of the piece model with individual photos.
 
-Para cada foto:
-  1. Marca con clic las esquinas a1, h1, h8, a8 (en ese orden). r = reiniciar, Enter = aceptar.
-     Se guardan en <foto>.corners.json y se reutilizan la próxima vez (--recalibrate para repetir).
-  2. Clasifica las 64 casillas y muestra el tablero en texto + FEN.
-  3. Guarda una imagen con el tablero enderezado y la predicción de cada casilla.
+For each photo:
+  1. Click the corners a1, h1, h8, a8 (in that order). r = reset, Enter = accept.
+     They are saved to <photo>.corners.json and reused next time (--recalibrate to redo them).
+  2. Classifies the 64 squares and prints the board as text + FEN.
+  3. Saves an image with the straightened board and the prediction for each square.
 
-Uso (desde la raíz del repo):
-    python scripts/test_photos.py foto1.jpg foto2.jpg
-    python scripts/test_photos.py data/test_photos/            # todas las fotos de una carpeta
-    python scripts/test_photos.py foto.jpg --initial           # compara con la posición inicial
-    python scripts/test_photos.py foto.jpg --fen "<FEN>"       # compara con otra posición
+Usage (from the repo root):
+    python scripts/test_photos.py photo1.jpg photo2.jpg
+    python scripts/test_photos.py data/test_photos/            # every photo in a folder
+    python scripts/test_photos.py photo.jpg --initial          # compare with the initial position
+    python scripts/test_photos.py photo.jpg --fen "<FEN>"      # compare with another position
 """
 import argparse
 import json
@@ -29,11 +29,11 @@ SYMBOL = {"empty": ".", "white_pawn": "P", "white_knight": "N", "white_bishop": 
           "black_rook": "r", "black_queen": "q", "black_king": "k"}
 INITIAL_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
 IMG_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".heic"}
-MAX_VIEW = 1000  # lado máximo de la ventana de clic
+MAX_VIEW = 1000  # max side of the click window
 
 
 def read_image(path: Path):
-    data = np.fromfile(str(path), dtype=np.uint8)   # soporta rutas con tildes en Windows
+    data = np.fromfile(str(path), dtype=np.uint8)   # supports paths with accents on Windows
     return cv2.imdecode(data, cv2.IMREAD_COLOR)
 
 
@@ -89,7 +89,7 @@ def get_corners(photo: Path, img, recalibrate: bool) -> dict | None:
 
 
 def fen_to_board(fen: str) -> dict[str, str]:
-    """FEN (solo colocación) -> {casilla: símbolo}."""
+    """FEN (piece placement only) -> {square: symbol}."""
     board, rows = {}, fen.split()[0].split("/")
     for r, row in enumerate(rows):
         c = 0
@@ -127,16 +127,16 @@ def print_board(sym, conf, expected=None, low=0.6):
             sq = f"{f}{rank}"
             mark = " "
             if expected and expected[sq] != sym[sq]:
-                mark = "x"          # fallo respecto a la posición esperada
+                mark = "x"          # mismatch with the expected position
             elif conf[sq] < low:
-                mark = "?"          # poca confianza
+                mark = "?"          # low confidence
             line += f" {sym[sq]}{mark}"
         print(line)
     print("    (x = fallo, ? = confianza < %.1f)" % low)
 
 
 def draw_result(img, corners, pred, clf, expected=None):
-    s, m = clf.square_px * 2, clf.height_squares - 1          # warp a 128 px/casilla para verlo bien
+    s, m = clf.square_px * 2, clf.height_squares - 1          # warp at 128 px/square for a clear view
     warped, names = warp_board(img, corners, s, clf.height_squares)
     for r in range(8):
         for c in range(8):

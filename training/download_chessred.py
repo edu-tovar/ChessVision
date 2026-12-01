@@ -1,10 +1,10 @@
-"""Descarga ChessReD (annotations.json + images.zip) en data/chessred/.
+"""Downloads ChessReD (annotations.json + images.zip) into data/chessred/.
 
-Uso:
-    python training/download_chessred.py            # todo
+Usage:
+    python training/download_chessred.py            # everything
     python training/download_chessred.py --only-annotations
 
-Licencia del dataset: CC BY-NC-SA 4.0 (Masouris, 2023).
+Dataset license: CC BY-NC-SA 4.0 (Masouris, 2023).
 """
 import argparse
 import hashlib

@@ -1,7 +1,7 @@
-"""Carga los recortes de data/pieces/<split>/<clase>/ con aumentos de datos.
+"""Loads the crops from data/pieces/<split>/<class>/ with data augmentation.
 
-Los índices de clase siguen el orden de config.CLASSES (no el alfabético de
-ImageFolder), que es el mismo que se exporta a pieces.json para la app.
+Class indices follow the order of config.CLASSES (not ImageFolder's
+alphabetical one), which is the same one exported to pieces.json for the app.
 """
 from collections import Counter
 
@@ -21,12 +21,12 @@ def build_transforms(train: bool) -> v2.Compose:
     base = [v2.Resize((INPUT_H, INPUT_W), antialias=True)]
     if train:
         base += [
-            # Pequeños errores de homografía / encuadre
+            # Small homography / framing errors
             v2.RandomAffine(degrees=5, translate=(0.05, 0.03), scale=(0.95, 1.05)),
-            # Iluminación. Sin cambios de tono: no confundir blancas con negras
+            # Lighting. No hue changes: don't confuse white with black
             v2.ColorJitter(brightness=0.3, contrast=0.3, saturation=0.2),
             v2.RandomApply([v2.GaussianBlur(kernel_size=5, sigma=(0.1, 1.5))], p=0.3),
-            # Sin volteo vertical (la pieza siempre "sube"); horizontal sí es válido
+            # No vertical flip (the piece always points "up"); horizontal is valid
             v2.RandomHorizontalFlip(p=0.5),
         ]
     base += [v2.ToDtype(torch.float32, scale=True), v2.Normalize(MEAN, STD)]
@@ -51,7 +51,7 @@ class PiecesDataset(Dataset):
     def __getitem__(self, i):
         path, label = self.samples[i]
         img = cv2.imread(str(path), cv2.IMREAD_COLOR)
-        img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)          # la app debe hacer lo mismo
+        img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)          # the app must do the same
         x = torch.from_numpy(img).permute(2, 0, 1)          # HWC uint8 -> CHW
         return self.transform(x), label
 
@@ -61,7 +61,7 @@ class PiecesDataset(Dataset):
 
 
 def class_weights(ds: PiecesDataset) -> torch.Tensor:
-    """Pesos inversos a la frecuencia, para CrossEntropyLoss(weight=...)."""
+    """Inverse-frequency weights, for CrossEntropyLoss(weight=...)."""
     counts = torch.tensor(ds.class_counts(), dtype=torch.float32).clamp(min=1)
     w = counts.sum() / (len(counts) * counts)
     return w / w.mean()
@@ -69,10 +69,10 @@ def class_weights(ds: PiecesDataset) -> torch.Tensor:
 
 def make_loaders(balanced: bool = True, batch_size: int = BATCH_SIZE,
                  num_workers: int = NUM_WORKERS):
-    """Devuelve (train_loader, val_loader, train_dataset).
+    """Returns (train_loader, val_loader, train_dataset).
 
-    balanced=True usa un sampler que muestrea todas las clases por igual
-    (alternativa a los pesos en la pérdida; no usar ambos a la vez).
+    balanced=True uses a sampler that samples all classes equally
+    (alternative to loss weights; don't use both at once).
     """
     train_ds, val_ds = PiecesDataset("train"), PiecesDataset("val")
 
@@ -92,7 +92,7 @@ def make_loaders(balanced: bool = True, batch_size: int = BATCH_SIZE,
 
 
 if __name__ == "__main__":
-    # Comprobación rápida: python training/dataset.py
+    # Quick check: python training/dataset.py
     for split in ("train", "val", "test"):
         ds = PiecesDataset(split)
         print(f"{split:<6} {len(ds):>7} recortes  " +

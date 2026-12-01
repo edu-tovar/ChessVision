@@ -1,8 +1,8 @@
-"""Exporta el checkpoint a models/pieces.onnx + models/pieces.json para la app.
+"""Exports the checkpoint to models/pieces.onnx + models/pieces.json for the app.
 
-Verifica que la salida de OpenCV (cv2.dnn, lo que usa la app) coincide con PyTorch.
+Checks that the OpenCV output (cv2.dnn, what the app uses) matches PyTorch.
 
-Uso:
+Usage:
     python training/export_onnx.py
     python training/export_onnx.py --ckpt training/runs/<run>/best.pt
 """
@@ -22,9 +22,9 @@ OPSET = 17
 
 
 def preprocess(crops_bgr: list[np.ndarray]) -> np.ndarray:
-    """Mismo preprocesado que dataset.py (sin aumentos). La app debe replicarlo.
+    """Same preprocessing as dataset.py (no augmentation). The app must replicate it.
 
-    BGR uint8 (cualquier tamaño) -> RGB -> resize W×H -> [0,1] -> (x - mean) / std -> NCHW float32
+    BGR uint8 (any size) -> RGB -> resize W×H -> [0,1] -> (x - mean) / std -> NCHW float32
     """
     batch = []
     for img in crops_bgr:
@@ -40,15 +40,15 @@ def export(model, out_path: Path) -> None:
     kwargs = dict(input_names=["input"], output_names=["logits"], opset_version=OPSET,
                   dynamic_axes={"input": {0: "batch"}, "logits": {0: "batch"}})
     try:
-        # Exportador clásico (TorchScript): no necesita onnxscript y es el más compatible con cv2.dnn
+        # Classic exporter (TorchScript): doesn't need onnxscript and is the most compatible with cv2.dnn
         torch.onnx.export(model, dummy, str(out_path), dynamo=False, **kwargs)
     except TypeError:
-        # Versiones de torch sin el argumento "dynamo"
+        # torch versions without the "dynamo" argument
         torch.onnx.export(model, dummy, str(out_path), **kwargs)
 
 
 def verify(model, onnx_path: Path, n: int = 64) -> float:
-    """Compara PyTorch vs cv2.dnn con un batch aleatorio de recortes. Devuelve la diferencia máxima."""
+    """Compares PyTorch vs cv2.dnn on a random batch of crops. Returns the max difference."""
     rng = np.random.default_rng(0)
     crops = [rng.integers(0, 256, (INPUT_H, INPUT_W, 3), dtype=np.uint8) for _ in range(n)]
     blob = preprocess(crops)

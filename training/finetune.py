@@ -1,12 +1,12 @@
-"""Fine-tuning del modelo de piezas con recortes propios (data/pieces_own/).
+"""Fine-tuning of the piece model with our own crops (data/pieces_cenital/).
  
-Parte de models/pieces_best.pt (entrenado con ChessReD) y lo ajusta a tu tablero.
-Cada batch mezcla recortes propios y de ChessReD para que no olvide lo aprendido.
+Starts from models/pieces_best.pt (trained on ChessReD) and adapts it to your board.
+Each batch mixes own and ChessReD crops so that it doesn't forget what it learned.
  
-Antes de empezar guarda una copia del modelo original en models/pieces_chessred.pt.
-El resultado sustituye a models/pieces_best.pt (luego: export_onnx.py).
+Before starting, it saves a copy of the original model to models/pieces_chessred.pt.
+The result replaces models/pieces_best.pt (then: export_onnx.py).
  
-Uso (desde la raíz del repo):
+Usage (from the repo root):
     python training/prepare_own.py
     python training/finetune.py
     python training/finetune.py --own-frac 0.8 --epochs 30 --workers 0
@@ -48,7 +48,7 @@ def seed_everything(seed: int) -> None:
  
  
 def domain_weights(ds: PiecesDataset, total: float) -> list[float]:
-    """Pesos por muestra: clases balanceadas dentro del dominio y suma total = `total`."""
+    """Per-sample weights: classes balanced within the domain and total sum = `total`."""
     counts = ds.class_counts()
     present = sum(1 for c in counts if c > 0)
     return [total / (present * counts[label]) for _, label in ds.samples]
@@ -100,7 +100,7 @@ def main():
     seed_everything(SEED)
     device = get_device()
  
-    # Copia de seguridad del modelo de ChessReD (solo la primera vez)
+    # Backup of the ChessReD model (first time only)
     best_path = MODELS_DIR / "pieces_best.pt"
     base_path = MODELS_DIR / "pieces_chessred.pt"
     if not base_path.exists():
@@ -116,7 +116,7 @@ def main():
     model.load_state_dict(ckpt["state_dict"])
     model.to(device)
  
-    # Datos
+    # Data
     own_train = PiecesDataset("train", root=OWN_DATA_DIR, train=True)
     own_val = PiecesDataset("val", root=OWN_DATA_DIR, train=False)
     parts, weights = [own_train], domain_weights(own_train, args.own_frac)

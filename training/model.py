@@ -1,4 +1,4 @@
-"""Arquitectura de la CNN para clasificar casillas (13 clases)."""
+"""CNN architecture for classifying squares (13 classes)."""
 import torch.nn as nn
 from torchvision import models
 
@@ -6,7 +6,7 @@ from config import CLASSES, MODEL_NAME
 
 
 def build_model(name: str = MODEL_NAME, pretrained: bool = True) -> nn.Module:
-    """Devuelve la red con la última capa adaptada a len(CLASSES)."""
+    """Returns the network with the last layer adapted to len(CLASSES)."""
     n = len(CLASSES)
 
     if name == "mobilenet_v3_small":
@@ -29,7 +29,7 @@ def build_model(name: str = MODEL_NAME, pretrained: bool = True) -> nn.Module:
 
 
 def set_backbone_trainable(model: nn.Module, trainable: bool) -> None:
-    """Congela/descongela todo salvo la cabeza (fase 1 vs fase 2)."""
+    """Freezes/unfreezes everything except the head (phase 1 vs phase 2)."""
     head = head_module(model)
     for p in model.parameters():
         p.requires_grad = trainable
@@ -46,7 +46,7 @@ def head_module(model: nn.Module) -> nn.Module:
 
 
 class SimpleCNN(nn.Module):
-    """CNN propia desde cero, para comparar con la preentrenada. Entrada 3x128x64."""
+    """Custom CNN from scratch, to compare with the pretrained one. Input 3x128x64."""
 
     def __init__(self, n_classes: int):
         super().__init__()

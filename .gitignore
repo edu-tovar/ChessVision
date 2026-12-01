@@ -4,13 +4,13 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 
-# --- Entornos virtuales ---
+# --- Virtual environments ---
 .venv/
 venv/
 env/
 entorno/
 
-# --- IDEs y sistema ---
+# --- IDEs and OS ---
 .vscode/
 .idea/
 .DS_Store
@@ -19,10 +19,10 @@ Thumbs.db
 # --- Jupyter ---
 .ipynb_checkpoints/
 
-# --- Datos (no se suben; se comparten por Drive) ---
+# --- Data (not uploaded; shared through Drive) ---
 data/*
 !data/.gitkeep
-# Se sube la calibración de la cámara usada.
+# The calibration of the camera used is uploaded.
 !data/calibration/
 data/calibration/*
 !data/calibration/calibration.npz
@@ -32,22 +32,22 @@ data/security/*
 !data/security/upright/
 !data/security/upright_test/
 
-# --- Modelos: se sube el .onnx final, no los checkpoints ---
+# --- Models: the final .onnx is uploaded, not the checkpoints ---
 models/*.pt
 models/*.pth
 models/*.ckpt
 
-# --- Salidas de entrenamiento ---
+# --- Training outputs ---
 training/runs/
 training/checkpoints/
 training/logs/
 
-# --- Vídeos y grabaciones ---
+# --- Videos and recordings ---
 *.mp4
 *.avi
 *.mov
 
-# --- Documentación (no se sube) ---
+# --- Documentation (not uploaded) ---
 docs/
 
 # --- Chess engine (downloaded, not uploaded) ---

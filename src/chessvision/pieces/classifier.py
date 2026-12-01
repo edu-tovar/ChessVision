@@ -1,7 +1,7 @@
-"""Clasificador de piezas: models/pieces.onnx con cv2.dnn (sin PyTorch).
+"""Piece classifier: models/pieces.onnx with cv2.dnn (no PyTorch).
 
-Replica exactamente el preprocesado del entrenamiento (training/export_onnx.py),
-leyendo los parámetros de models/pieces.json.
+Replicates exactly the training preprocessing (training/export_onnx.py),
+reading the parameters from models/pieces.json.
 """
 import json
 from pathlib import Path
@@ -39,7 +39,7 @@ class PieceClassifier:
         return np.ascontiguousarray(np.stack(batch), dtype=np.float32)
 
     def predict(self, crops_bgr: list[np.ndarray]) -> np.ndarray:
-        """Devuelve probabilidades [N, 13]."""
+        """Returns probabilities [N, 13]."""
         self.net.setInput(self.preprocess(crops_bgr))
         logits = self.net.forward()
         e = np.exp(logits - logits.max(1, keepdims=True))
@@ -49,9 +49,9 @@ class PieceClassifier:
         return crop_squares(frame_bgr, corners, self.square_px, self.height_squares)
 
     def classify_board(self, frame_bgr: np.ndarray, corners: dict) -> dict[str, tuple[str, float]]:
-        """frame ya corregido de distorsión. corners = {"a1","h1","h8","a8"} -> (x, y).
+        """frame already undistorted. corners = {"a1","h1","h8","a8"} -> (x, y).
 
-        Devuelve {casilla: (clase, confianza)} para las 64 casillas.
+        Returns {square: (class, confidence)} for the 64 squares.
         """
         probs = self.board_probs(frame_bgr, corners)
         return {n: (self.classes[int(p.argmax())], float(p.max())) for n, p in probs.items()}
